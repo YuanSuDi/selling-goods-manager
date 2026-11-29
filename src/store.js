@@ -571,6 +571,17 @@ ipc.on('tdoc_sheets', (e, result) => {
 })
 ipc.send('tdoc_get_state')
 export const tdocLoadState = () => ipc.send('tdoc_get_state')
+
+// ---- アプリ更新 ----
+// メインプロセスが electron-updater の状態（检查中・最新・下载中・已下载）を
+// updater_state で配信する。手動チェックと定時チェック（起動時 + 4 時間ごと）。
+export const updaterState = ref(null)
+ipc.on('updater_state', (e, state) => {
+  updaterState.value = state || null
+})
+ipc.send('get_updater_state')
+export const checkForUpdates = () => ipc.send('check_for_updates')
+export const quitAndInstallUpdate = () => ipc.send('quit_and_install')
 export const tdocSaveSettings = (data) => ipc.send('tdoc_save_settings', data)
 export const tdocListSheets = (data) => ipc.send('tdoc_list_sheets', data || {})
 export const tdocSyncNow = () => ipc.send('tdoc_sync_now')

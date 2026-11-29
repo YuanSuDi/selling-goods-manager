@@ -1479,7 +1479,63 @@ function reportUpdaterError(error) {
   }
 }
 
+// ---- 自動更新 ----
+// 起動時 + 4 時間ごとにチェックする（再起動しなくても更新が届くように）。
+// 状態は updater_state でレンダラーへ送り、画面ヘッダーの「检查更新」
+// ボタンとステータス表示が使う。手動チェックの失敗だけダイアログで知らせ、
+// 定時チェックの失敗はログのみ（作業中に割り込まない）。
+const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
+let updaterTimer = null
+let lastCheckWasManual = false
+let updaterState = {
+  status: 'idle',
+  currentVersion: '',
+  availableVersion: '',
+  percent: null,
+  lastCheckedAt: null,
+  error: '',
+}
+
+function sendUpdaterState() {
+  if (window && !window.isDestroyed()) {
+    window.webContents.send('updater_state', updaterState)
+  }
+}
+
+function setUpdaterState(patch) {
+  updaterState = Object.assign({}, updaterState, patch)
+  sendUpdaterState()
+}
+
+function handleUpdaterError(error) {
+  const detail = error && error.message ? error.message : String(error)
+  console.error('[updater] failed', error)
+  setUpdaterState({ status: 'error', error: detail, lastCheckedAt: new Date().toISOString() })
+  if (lastCheckWasManual) reportUpdaterError(error)
+}
+
+async function checkUpdates(manual) {
+  if (!app.isPackaged) {
+    if (manual) setUpdaterState({ status: 'dev', lastCheckedAt: new Date().toISOString() })
+    return
+  }
+  if (updaterState.status === 'checking' || updaterState.status === 'downloading') return
+  lastCheckWasManual = !!manual
+  setUpdaterState({ status: 'checking', error: '', percent: null })
+  try {
+    await autoUpdater.checkForUpdates()
+  } catch (error) {
+    handleUpdaterError(error)
+  }
+}
+
 function setupAutoUpdater() {
+  updaterState.currentVersion = app.getVersion()
+  ipcMain.on('check_for_updates', () => checkUpdates(true))
+  ipcMain.on('get_updater_state', () => sendUpdaterState())
+  ipcMain.on('quit_and_install', () => {
+    if (app.isPackaged) autoUpdater.quitAndInstall()
+  })
   if (!app.isPackaged) return
 
   autoUpdater.autoDownload = true
@@ -1487,11 +1543,28 @@ function setupAutoUpdater() {
   autoUpdater.allowPrerelease = false
   autoUpdater.on('update-available', (info) => {
     console.info(`[updater] version ${info.version} is available`)
+    setUpdaterState({ status: 'downloading', availableVersion: info.version, percent: 0 })
+  })
+  autoUpdater.on('download-progress', (progress) => {
+    setUpdaterState({ status: 'downloading', percent: Math.round(progress.percent || 0) })
   })
   autoUpdater.on('update-not-available', (info) => {
     console.info(`[updater] already on the latest version ${info.version}`)
+    setUpdaterState({
+      status: 'latest',
+      currentVersion: info.version || updaterState.currentVersion,
+      availableVersion: '',
+      percent: null,
+      lastCheckedAt: new Date().toISOString(),
+    })
   })
   autoUpdater.on('update-downloaded', (info) => {
+    setUpdaterState({
+      status: 'downloaded',
+      availableVersion: info.version,
+      percent: 100,
+      lastCheckedAt: new Date().toISOString(),
+    })
     const options = {
       type: 'info',
       title: '更新已下载',
@@ -1510,8 +1583,10 @@ function setupAutoUpdater() {
       console.error('[updater] failed to show downloaded update dialog', error)
     })
   })
-  autoUpdater.on('error', reportUpdaterError)
-  autoUpdater.checkForUpdates().catch(reportUpdaterError)
+  autoUpdater.on('error', handleUpdaterError)
+  checkUpdates(false)
+  if (updaterTimer) clearInterval(updaterTimer)
+  updaterTimer = setInterval(() => checkUpdates(false), UPDATE_CHECK_INTERVAL_MS)
 }
 
 // 二重起動防止：ロックを取れなかった側は即終了する（DB とポート 17341 の

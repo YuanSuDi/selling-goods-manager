@@ -1,10 +1,12 @@
 <script setup>
   // 画面シェル（旧単一ファイルから分割）。状態と IPC は ../store.js に集約し、
   // 一覧・追加フォーム・各モーダルは個別コンポーネントに分かれている。
-  import { PlusOutlined, UnorderedListOutlined, ShopOutlined, LinkOutlined, FolderOpenOutlined, CloudSyncOutlined } from '@ant-design/icons-vue';
+  import { PlusOutlined, UnorderedListOutlined, ShopOutlined, LinkOutlined, FolderOpenOutlined, CloudSyncOutlined, SyncOutlined } from '@ant-design/icons-vue';
+  import { computed } from 'vue';
   import {
     activeKey, alertDisFlg, alertMsg, alertDisFlgHandleClose,
     successFlg, successMsg, activeTaskCount, openTaskModal, showManagerInfo,
+    updaterState, checkForUpdates, quitAndInstallUpdate,
   } from '../store';
   import ProductList from './ProductList.vue';
   import ProductAddForm from './ProductAddForm.vue';
@@ -18,6 +20,20 @@
   import TaskManagerModal from './TaskManagerModal.vue';
 
   const openUserDataFolder = () => window.ipcRenderer.send('open_user_data_folder');
+
+  const updaterText = computed(() => {
+    const s = updaterState.value;
+    if (!s) return '';
+    switch (s.status) {
+      case 'checking': return '检查更新中…';
+      case 'downloading': return `发现新版本 ${s.availableVersion}，下载中${s.percent != null ? ` ${s.percent}%` : '…'}`;
+      case 'downloaded': return `新版本 ${s.availableVersion} 已下载`;
+      case 'latest': return `已是最新版本 ${s.currentVersion}`;
+      case 'error': return '检查更新失败';
+      case 'dev': return '开发模式不检查更新';
+      default: return s.currentVersion ? `当前版本 ${s.currentVersion}` : '';
+    }
+  });
 </script>
 
 <template>
@@ -31,6 +47,22 @@
         </div>
       </div>
       <div class="header-actions">
+        <span v-if="updaterText" class="updater-text">{{ updaterText }}</span>
+        <a-button
+          v-if="updaterState && updaterState.status === 'downloaded'"
+          type="primary"
+          @click="quitAndInstallUpdate"
+        >
+          重启安装新版本
+        </a-button>
+        <a-button
+          v-else
+          :loading="!!(updaterState && updaterState.status === 'checking')"
+          @click="checkForUpdates"
+        >
+          <template #icon><SyncOutlined /></template>
+          检查更新
+        </a-button>
         <a-badge :count="activeTaskCount" size="small">
           <a-button @click="openTaskModal">
             <template #icon><UnorderedListOutlined /></template>
@@ -182,5 +214,10 @@
   display: flex;
   align-items: center;
   gap: 10px;
+}
+.updater-text {
+  color: #6b7280;
+  font-size: 12px;
+  white-space: nowrap;
 }
 </style>
