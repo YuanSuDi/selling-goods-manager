@@ -232,16 +232,16 @@ function splitMgrOnly(list, ignoredIds) {
   return { visible, hidden }
 }
 
-// lastRun の mgrOnly/mgrOnlyIgnored と summary 件数を、現在の非表示リストに合わせて整える。
+// lastRun の mgrOnly と summary 件数を、現在の非表示リストに合わせて整える。
+// 非表示にした商品は lastRun に残さない（清空＝一覧から完全に消す）。
 function resplitMgrOnly(state) {
   if (!state.lastRun) return
-  const all = [...(state.lastRun.mgrOnly || []), ...(state.lastRun.mgrOnlyIgnored || [])]
-  const { visible, hidden } = splitMgrOnly(all, state.ignoredMgrOnly)
+  const { visible } = splitMgrOnly(state.lastRun.mgrOnly || [], state.ignoredMgrOnly)
   state.lastRun.mgrOnly = visible
-  state.lastRun.mgrOnlyIgnored = hidden
+  delete state.lastRun.mgrOnlyIgnored
   if (state.lastRun.summary) {
     state.lastRun.summary.mgrOnly = visible.length
-    state.lastRun.summary.mgrOnlyIgnored = hidden.length
+    delete state.lastRun.summary.mgrOnlyIgnored
   }
 }
 
@@ -484,7 +484,6 @@ async function runSync(ctx, state, trigger) {
         conflicts: totals.conflicts,
         docOnly: totals.docOnly,
         mgrOnly: mgrSplit.visible.length,
-        mgrOnlyIgnored: mgrSplit.hidden.length,
         duplicates: totals.duplicates,
         invalid: totals.invalid,
         sheets: sheetRuns.length,
@@ -494,7 +493,6 @@ async function runSync(ctx, state, trigger) {
       crossSheet,
       docOnly: docOnlyAll,
       mgrOnly: mgrSplit.visible,
-      mgrOnlyIgnored: mgrSplit.hidden,
       duplicates: duplicatesAll,
       conflicts: conflictsAll,
       unmapped: sheetRuns.flatMap((r) => r.unmapped.map((t) => ({ title: t, sheetTitle: r.title }))),
@@ -504,7 +502,7 @@ async function runSync(ctx, state, trigger) {
       '同期完了（' + trigger + '）: 子表 ' + sheetRuns.length + ' 枚 / 程序へ ' + totals.toManager +
         ' 件 / 文档へ ' + totals.toSheet + ' 件 / 競合 ' + totals.conflicts + ' 件 / 文档のみ ' +
         totals.docOnly + ' 件 / 程序のみ ' + mgrSplit.visible.length + ' 件' +
-        (mgrSplit.hidden.length ? '（非表示 ' + mgrSplit.hidden.length + ' 件）' : '')
+        (mgrSplit.hidden.length ? '（清空済み ' + mgrSplit.hidden.length + ' 件）' : '')
     )
     saveState(ctx, state)
     if (managerTouched) ctx.refreshRenderer()
@@ -602,9 +600,6 @@ async function pushProduct(ctx, state, sheetId, id) {
   state.snapshot[targetSheet][id] = Object.assign({}, entry.stocks)
   if (state.lastRun && state.lastRun.mgrOnly) {
     state.lastRun.mgrOnly = state.lastRun.mgrOnly.filter((p) => p.id !== id)
-  }
-  if (state.lastRun && state.lastRun.mgrOnlyIgnored) {
-    state.lastRun.mgrOnlyIgnored = state.lastRun.mgrOnlyIgnored.filter((p) => p.id !== id)
   }
   if (Array.isArray(state.ignoredMgrOnly)) {
     state.ignoredMgrOnly = state.ignoredMgrOnly.filter((x) => x !== id)
@@ -742,21 +737,7 @@ function registerTdocIpc(ctx) {
     }
     state.ignoredMgrOnly = [...set]
     resplitMgrOnly(state)
-    pushLog(state, '「程序有・文档没有」を非表示にしました: ' + ids.length + ' 件')
-    saveState(ctx, state)
-    sendState(ctx, state)
-  })
-
-  ipcMain.on('tdoc_unignore_mgr_only', (e, data) => {
-    const ids = data && Array.isArray(data.ids) ? data.ids : null
-    if (ids) {
-      const drop = new Set(ids)
-      state.ignoredMgrOnly = (state.ignoredMgrOnly || []).filter((id) => !drop.has(id))
-    } else {
-      state.ignoredMgrOnly = []
-    }
-    resplitMgrOnly(state)
-    pushLog(state, '「程序有・文档没有」の非表示を解除しました')
+    pushLog(state, '「程序有・文档没有」を清空しました: ' + ids.length + ' 件')
     saveState(ctx, state)
     sendState(ctx, state)
   })

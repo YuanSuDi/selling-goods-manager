@@ -1149,7 +1149,7 @@ async function createWindow() {
 
   //按编号选择
   ipcMain.on('searchBySelectNo', (e, data) => {
-    db.find({product_no: new RegExp(`^${data}\\d+.*`, 'i')}).sort({product_no:1}).exec((err, docs) => {
+    db.find({product_no: new RegExp(`^${data}`, 'i')}).sort({product_no:1}).exec((err, docs) => {
       if (err) {
         console.error('Error executing query:', err);
         return;
