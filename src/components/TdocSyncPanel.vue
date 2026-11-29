@@ -11,6 +11,7 @@ import {
   tdocPush,
   tdocResolve,
   tdocIgnoreMgrOnly,
+  tdocIgnoreDocOnly,
   urlClick,
 } from '../store'
 
@@ -107,6 +108,7 @@ const stockText = (stocks) => {
 const docOnly = computed(() => (lastRun.value && lastRun.value.docOnly) || [])
 const mgrOnly = computed(() => (lastRun.value && lastRun.value.mgrOnly) || [])
 const clearMgrOnly = () => tdocIgnoreMgrOnly(mgrOnly.value.map((p) => p.id))
+const clearDocOnly = () => tdocIgnoreDocOnly(docOnly.value.map((p) => `${p.sheetId || ''}|${p.id}`))
 const duplicates = computed(() => (lastRun.value && lastRun.value.duplicates) || [])
 const conflicts = computed(() => (lastRun.value && lastRun.value.conflicts) || [])
 const unmapped = computed(() => (lastRun.value && lastRun.value.unmapped) || [])
@@ -276,8 +278,16 @@ const pushTargetFor = (id) => {
 
       <div v-if="docOnly.length" class="tdoc-section">
         <div class="tdoc-section-title">
-          文档有、程序没有（{{ docOnly.length }} 件）
+          <span>文档有、程序没有（{{ docOnly.length }} 件）</span>
           <a-button size="small" style="margin-left: 8px" @click="tdocImportAll">全部导入</a-button>
+          <a-popconfirm
+            title="把当前这批全部清空？清空后不会再出现在列表里（文档里的记录不会被删）。之后新出现的还会显示。"
+            ok-text="清空"
+            cancel-text="取消"
+            @confirm="clearDocOnly"
+          >
+            <a-button size="small" danger>全部清空</a-button>
+          </a-popconfirm>
         </div>
         <div v-for="p in docOnly" :key="p.sheetId + p.id" class="tdoc-row">
           <span class="tdoc-id">{{ p.id }}</span>

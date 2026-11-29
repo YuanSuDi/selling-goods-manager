@@ -44,7 +44,7 @@ function stateFilePath(ctx) {
 }
 
 function loadState(ctx) {
-  let state = { settings: Object.assign({}, DEFAULT_SETTINGS), snapshot: {}, lastRun: null, log: [], lastAutoAt: 0, ignoredMgrOnly: [] }
+  let state = { settings: Object.assign({}, DEFAULT_SETTINGS), snapshot: {}, lastRun: null, log: [], lastAutoAt: 0, ignoredMgrOnly: [], ignoredDocOnly: [] }
   try {
     const parsed = JSON.parse(fs.readFileSync(stateFilePath(ctx), 'utf8'))
     if (parsed && typeof parsed === 'object') {
@@ -55,6 +55,7 @@ function loadState(ctx) {
         log: Array.isArray(parsed.log) ? parsed.log : [],
         lastAutoAt: parsed.lastAutoAt || 0,
         ignoredMgrOnly: Array.isArray(parsed.ignoredMgrOnly) ? parsed.ignoredMgrOnly : [],
+        ignoredDocOnly: Array.isArray(parsed.ignoredDocOnly) ? parsed.ignoredDocOnly : [],
       }
     }
   } catch (e) { /* 無ければ初期状態 */ }
@@ -242,6 +243,35 @@ function resplitMgrOnly(state) {
   if (state.lastRun.summary) {
     state.lastRun.summary.mgrOnly = visible.length
     delete state.lastRun.summary.mgrOnlyIgnored
+  }
+}
+
+// 「文档有・程序没有」の一意キー。同じ编号が複数子表にあり得るので
+// 子表 ID とセットで識別する（導入時の照合と同じ）。
+function docOnlyKey(p) {
+  return (p && p.sheetId ? p.sheetId : '') + '|' + (p && p.id ? p.id : '')
+}
+
+// 「文档有・程序没有」一覧を、保存済みの非表示リスト（キー）で表示用と非表示用に分ける。
+function splitDocOnly(list, ignoredKeys) {
+  const ignored = new Set(ignoredKeys || [])
+  const visible = []
+  const hidden = []
+  for (const p of list || []) {
+    if (ignored.has(docOnlyKey(p))) hidden.push(p)
+    else visible.push(p)
+  }
+  return { visible, hidden }
+}
+
+// lastRun の docOnly と summary 件数を、現在の非表示リストに合わせて整える。
+// 清空は一覧から消すだけで、文档側のレコードは一切触らない。
+function resplitDocOnly(state) {
+  if (!state.lastRun) return
+  const { visible } = splitDocOnly(state.lastRun.docOnly || [], state.ignoredDocOnly)
+  state.lastRun.docOnly = visible
+  if (state.lastRun.summary) {
+    state.lastRun.summary.docOnly = visible.length
   }
 }
 
@@ -470,6 +500,10 @@ async function runSync(ctx, state, trigger) {
     const mgrOnlyIds = new Set(mgrOnlyAll.map((p) => p.id))
     state.ignoredMgrOnly = (state.ignoredMgrOnly || []).filter((id) => mgrOnlyIds.has(id))
     const mgrSplit = splitMgrOnly(mgrOnlyAll, state.ignoredMgrOnly)
+    // 文档のみ側も同じく、今も「文档のみ」のキーだけに非表示リストを絞る。
+    const docOnlyKeys = new Set(docOnlyAll.map((p) => docOnlyKey(p)))
+    state.ignoredDocOnly = (state.ignoredDocOnly || []).filter((k) => docOnlyKeys.has(k))
+    const docSplit = splitDocOnly(docOnlyAll, state.ignoredDocOnly)
 
     state.lastRun = {
       at: new Date().toISOString(),
@@ -482,7 +516,7 @@ async function runSync(ctx, state, trigger) {
         toManager: totals.toManager,
         toSheet: totals.toSheet,
         conflicts: totals.conflicts,
-        docOnly: totals.docOnly,
+        docOnly: docSplit.visible.length,
         mgrOnly: mgrSplit.visible.length,
         duplicates: totals.duplicates,
         invalid: totals.invalid,
@@ -491,7 +525,7 @@ async function runSync(ctx, state, trigger) {
       sheets: sheetRuns,
       skipped,
       crossSheet,
-      docOnly: docOnlyAll,
+      docOnly: docSplit.visible,
       mgrOnly: mgrSplit.visible,
       duplicates: duplicatesAll,
       conflicts: conflictsAll,
@@ -501,8 +535,9 @@ async function runSync(ctx, state, trigger) {
       state,
       '同期完了（' + trigger + '）: 子表 ' + sheetRuns.length + ' 枚 / 程序へ ' + totals.toManager +
         ' 件 / 文档へ ' + totals.toSheet + ' 件 / 競合 ' + totals.conflicts + ' 件 / 文档のみ ' +
-        totals.docOnly + ' 件 / 程序のみ ' + mgrSplit.visible.length + ' 件' +
-        (mgrSplit.hidden.length ? '（清空済み ' + mgrSplit.hidden.length + ' 件）' : '')
+        docSplit.visible.length + ' 件 / 程序のみ ' + mgrSplit.visible.length + ' 件' +
+        (mgrSplit.hidden.length ? '（程序のみ清空済み ' + mgrSplit.hidden.length + ' 件）' : '') +
+        (docSplit.hidden.length ? '（文档のみ清空済み ' + docSplit.hidden.length + ' 件）' : '')
     )
     saveState(ctx, state)
     if (managerTouched) ctx.refreshRenderer()
@@ -568,6 +603,10 @@ async function importProduct(ctx, state, sheetId, id) {
   if (!state.snapshot[item.sheetId]) state.snapshot[item.sheetId] = {}
   state.snapshot[item.sheetId][id] = Object.assign({}, item.stocks)
   state.lastRun.docOnly = pending.filter((p) => !(p.id === id && p.sheetId === item.sheetId))
+  if (Array.isArray(state.ignoredDocOnly)) {
+    const key = docOnlyKey(item)
+    state.ignoredDocOnly = state.ignoredDocOnly.filter((k) => k !== key)
+  }
   pushLog(state, '文档から導入: ' + id + '（' + item.sheetTitle + '）')
   saveState(ctx, state)
   ctx.refreshRenderer()
@@ -742,6 +781,19 @@ function registerTdocIpc(ctx) {
     sendState(ctx, state)
   })
 
+  ipcMain.on('tdoc_ignore_doc_only', (e, data) => {
+    const keys = data && Array.isArray(data.keys) ? data.keys : []
+    const set = new Set(state.ignoredDocOnly || [])
+    for (const k of keys) {
+      if (typeof k === 'string' && k) set.add(k)
+    }
+    state.ignoredDocOnly = [...set]
+    resplitDocOnly(state)
+    pushLog(state, '「文档有・程序没有」を清空しました: ' + keys.length + ' 件')
+    saveState(ctx, state)
+    sendState(ctx, state)
+  })
+
   ipcMain.on('tdoc_resolve', async (e, data) => {
     try {
       await resolveConflict(ctx, state, data && data.sheetId, data && data.id, data && data.cond, !!(data && data.useSheet))
@@ -767,4 +819,4 @@ function registerTdocIpc(ctx) {
   }, 60000)
 }
 
-module.exports = { registerTdocIpc, computeSyncPlan, parseSheetRecords, detectInventorySheet, fvEntry, splitMgrOnly }
+module.exports = { registerTdocIpc, computeSyncPlan, parseSheetRecords, detectInventorySheet, fvEntry, splitMgrOnly, splitDocOnly, docOnlyKey }
