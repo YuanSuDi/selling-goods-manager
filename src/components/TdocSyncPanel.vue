@@ -10,6 +10,8 @@ import {
   tdocImportAll,
   tdocPush,
   tdocResolve,
+  tdocIgnoreMgrOnly,
+  tdocUnignoreMgrOnly,
   urlClick,
 } from '../store'
 
@@ -105,6 +107,11 @@ const stockText = (stocks) => {
 
 const docOnly = computed(() => (lastRun.value && lastRun.value.docOnly) || [])
 const mgrOnly = computed(() => (lastRun.value && lastRun.value.mgrOnly) || [])
+const mgrOnlyIgnored = computed(() => (lastRun.value && lastRun.value.mgrOnlyIgnored) || [])
+const showIgnored = ref(false)
+const clearMgrOnly = () => tdocIgnoreMgrOnly(mgrOnly.value.map((p) => p.id))
+const restoreAllIgnored = () => tdocUnignoreMgrOnly()
+const restoreOneIgnored = (id) => tdocUnignoreMgrOnly([id])
 const duplicates = computed(() => (lastRun.value && lastRun.value.duplicates) || [])
 const conflicts = computed(() => (lastRun.value && lastRun.value.conflicts) || [])
 const unmapped = computed(() => (lastRun.value && lastRun.value.unmapped) || [])
@@ -286,8 +293,27 @@ const pushTargetFor = (id) => {
         </div>
       </div>
 
-      <div v-if="mgrOnly.length" class="tdoc-section">
-        <div class="tdoc-section-title">程序有、文档没有（{{ mgrOnly.length }} 件，不会自动同步）</div>
+      <div v-if="mgrOnly.length || mgrOnlyIgnored.length" class="tdoc-section">
+        <div class="tdoc-section-title">
+          <span>程序有、文档没有（{{ mgrOnly.length }} 件，不会自动同步）</span>
+          <a-popconfirm
+            v-if="mgrOnly.length"
+            title="把当前这批从列表清空？只是隐藏并记住，之后新出现的还会显示；已清空的随时能恢复。"
+            ok-text="清空"
+            cancel-text="取消"
+            @confirm="clearMgrOnly"
+          >
+            <a-button size="small" danger>全部清空</a-button>
+          </a-popconfirm>
+          <a-button
+            v-if="mgrOnlyIgnored.length"
+            size="small"
+            type="link"
+            @click="showIgnored = !showIgnored"
+          >
+            {{ showIgnored ? '隐藏' : '显示' }}已清空（{{ mgrOnlyIgnored.length }} 件）
+          </a-button>
+        </div>
         <div v-for="p in mgrOnly" :key="p.id" class="tdoc-row">
           <span class="tdoc-id">{{ p.id }}</span>
           <span>{{ p.name }}</span>
@@ -302,6 +328,18 @@ const pushTargetFor = (id) => {
           />
           <a-button size="small" @click="tdocPush(p.id, pushTargetFor(p.id))">同步到文档</a-button>
         </div>
+        <template v-if="showIgnored && mgrOnlyIgnored.length">
+          <div class="tdoc-row">
+            <span class="tdoc-hint">以下为已清空（隐藏）的商品，不会再出现在上面的列表里</span>
+            <a-button size="small" @click="restoreAllIgnored">全部恢复</a-button>
+          </div>
+          <div v-for="p in mgrOnlyIgnored" :key="'ig-' + p.id" class="tdoc-row" style="opacity: 0.55">
+            <span class="tdoc-id">{{ p.id }}</span>
+            <span>{{ p.name }}</span>
+            <span class="tdoc-stocks">{{ stockText(p.stocks) }}</span>
+            <a-button size="small" @click="restoreOneIgnored(p.id)">恢复</a-button>
+          </div>
+        </template>
       </div>
 
       <div v-if="unmapped.length" class="tdoc-section">
@@ -372,6 +410,10 @@ const pushTargetFor = (id) => {
 .tdoc-section-title {
   font-weight: 600;
   margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .tdoc-row {
   display: flex;

@@ -44,7 +44,7 @@ function stateFilePath(ctx) {
 }
 
 function loadState(ctx) {
-  let state = { settings: Object.assign({}, DEFAULT_SETTINGS), snapshot: {}, lastRun: null, log: [], lastAutoAt: 0 }
+  let state = { settings: Object.assign({}, DEFAULT_SETTINGS), snapshot: {}, lastRun: null, log: [], lastAutoAt: 0, ignoredMgrOnly: [] }
   try {
     const parsed = JSON.parse(fs.readFileSync(stateFilePath(ctx), 'utf8'))
     if (parsed && typeof parsed === 'object') {
@@ -54,6 +54,7 @@ function loadState(ctx) {
         lastRun: parsed.lastRun || null,
         log: Array.isArray(parsed.log) ? parsed.log : [],
         lastAutoAt: parsed.lastAutoAt || 0,
+        ignoredMgrOnly: Array.isArray(parsed.ignoredMgrOnly) ? parsed.ignoredMgrOnly : [],
       }
     }
   } catch (e) { /* 無ければ初期状態 */ }
@@ -217,6 +218,31 @@ async function fetchAllRecords(client, fileId, sheetId) {
 // 必ず { field: 名前, ...値 } の配列で渡すこと。
 function fvEntry(field, value) {
   return Object.assign({ field }, value)
+}
+
+// 「程序有・文档没有」一覧を、保存済みの非表示リスト（商品ID）で表示用と非表示用に分ける。
+function splitMgrOnly(list, ignoredIds) {
+  const ignored = new Set(ignoredIds || [])
+  const visible = []
+  const hidden = []
+  for (const p of list || []) {
+    if (ignored.has(p.id)) hidden.push(p)
+    else visible.push(p)
+  }
+  return { visible, hidden }
+}
+
+// lastRun の mgrOnly/mgrOnlyIgnored と summary 件数を、現在の非表示リストに合わせて整える。
+function resplitMgrOnly(state) {
+  if (!state.lastRun) return
+  const all = [...(state.lastRun.mgrOnly || []), ...(state.lastRun.mgrOnlyIgnored || [])]
+  const { visible, hidden } = splitMgrOnly(all, state.ignoredMgrOnly)
+  state.lastRun.mgrOnly = visible
+  state.lastRun.mgrOnlyIgnored = hidden
+  if (state.lastRun.summary) {
+    state.lastRun.summary.mgrOnly = visible.length
+    state.lastRun.summary.mgrOnlyIgnored = hidden.length
+  }
 }
 
 // ---- 三者照合（純粋関数・テスト対象） ----
@@ -439,6 +465,11 @@ async function runSync(ctx, state, trigger) {
         mgrOnlyAll.push({ id, name: entry.name, stocks: entry.stocks })
       }
     }
+    // 非表示リストは「今も程序のみ」の商品だけに絞って持ち続ける
+    // （文档へ追加された・程序から消えた商品は次回同期で自然に外れる）。
+    const mgrOnlyIds = new Set(mgrOnlyAll.map((p) => p.id))
+    state.ignoredMgrOnly = (state.ignoredMgrOnly || []).filter((id) => mgrOnlyIds.has(id))
+    const mgrSplit = splitMgrOnly(mgrOnlyAll, state.ignoredMgrOnly)
 
     state.lastRun = {
       at: new Date().toISOString(),
@@ -452,7 +483,8 @@ async function runSync(ctx, state, trigger) {
         toSheet: totals.toSheet,
         conflicts: totals.conflicts,
         docOnly: totals.docOnly,
-        mgrOnly: mgrOnlyAll.length,
+        mgrOnly: mgrSplit.visible.length,
+        mgrOnlyIgnored: mgrSplit.hidden.length,
         duplicates: totals.duplicates,
         invalid: totals.invalid,
         sheets: sheetRuns.length,
@@ -461,7 +493,8 @@ async function runSync(ctx, state, trigger) {
       skipped,
       crossSheet,
       docOnly: docOnlyAll,
-      mgrOnly: mgrOnlyAll,
+      mgrOnly: mgrSplit.visible,
+      mgrOnlyIgnored: mgrSplit.hidden,
       duplicates: duplicatesAll,
       conflicts: conflictsAll,
       unmapped: sheetRuns.flatMap((r) => r.unmapped.map((t) => ({ title: t, sheetTitle: r.title }))),
@@ -470,7 +503,8 @@ async function runSync(ctx, state, trigger) {
       state,
       '同期完了（' + trigger + '）: 子表 ' + sheetRuns.length + ' 枚 / 程序へ ' + totals.toManager +
         ' 件 / 文档へ ' + totals.toSheet + ' 件 / 競合 ' + totals.conflicts + ' 件 / 文档のみ ' +
-        totals.docOnly + ' 件 / 程序のみ ' + mgrOnlyAll.length + ' 件'
+        totals.docOnly + ' 件 / 程序のみ ' + mgrSplit.visible.length + ' 件' +
+        (mgrSplit.hidden.length ? '（非表示 ' + mgrSplit.hidden.length + ' 件）' : '')
     )
     saveState(ctx, state)
     if (managerTouched) ctx.refreshRenderer()
@@ -568,6 +602,12 @@ async function pushProduct(ctx, state, sheetId, id) {
   state.snapshot[targetSheet][id] = Object.assign({}, entry.stocks)
   if (state.lastRun && state.lastRun.mgrOnly) {
     state.lastRun.mgrOnly = state.lastRun.mgrOnly.filter((p) => p.id !== id)
+  }
+  if (state.lastRun && state.lastRun.mgrOnlyIgnored) {
+    state.lastRun.mgrOnlyIgnored = state.lastRun.mgrOnlyIgnored.filter((p) => p.id !== id)
+  }
+  if (Array.isArray(state.ignoredMgrOnly)) {
+    state.ignoredMgrOnly = state.ignoredMgrOnly.filter((x) => x !== id)
   }
   pushLog(state, '文档へ追加: ' + id)
   saveState(ctx, state)
@@ -694,6 +734,33 @@ function registerTdocIpc(ctx) {
     }
   })
 
+  ipcMain.on('tdoc_ignore_mgr_only', (e, data) => {
+    const ids = data && Array.isArray(data.ids) ? data.ids : []
+    const set = new Set(state.ignoredMgrOnly || [])
+    for (const id of ids) {
+      if (typeof id === 'string' && id) set.add(id)
+    }
+    state.ignoredMgrOnly = [...set]
+    resplitMgrOnly(state)
+    pushLog(state, '「程序有・文档没有」を非表示にしました: ' + ids.length + ' 件')
+    saveState(ctx, state)
+    sendState(ctx, state)
+  })
+
+  ipcMain.on('tdoc_unignore_mgr_only', (e, data) => {
+    const ids = data && Array.isArray(data.ids) ? data.ids : null
+    if (ids) {
+      const drop = new Set(ids)
+      state.ignoredMgrOnly = (state.ignoredMgrOnly || []).filter((id) => !drop.has(id))
+    } else {
+      state.ignoredMgrOnly = []
+    }
+    resplitMgrOnly(state)
+    pushLog(state, '「程序有・文档没有」の非表示を解除しました')
+    saveState(ctx, state)
+    sendState(ctx, state)
+  })
+
   ipcMain.on('tdoc_resolve', async (e, data) => {
     try {
       await resolveConflict(ctx, state, data && data.sheetId, data && data.id, data && data.cond, !!(data && data.useSheet))
@@ -719,4 +786,4 @@ function registerTdocIpc(ctx) {
   }, 60000)
 }
 
-module.exports = { registerTdocIpc, computeSyncPlan, parseSheetRecords, detectInventorySheet, fvEntry }
+module.exports = { registerTdocIpc, computeSyncPlan, parseSheetRecords, detectInventorySheet, fvEntry, splitMgrOnly }

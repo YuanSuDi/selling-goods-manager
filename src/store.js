@@ -577,5 +577,7 @@ export const tdocSyncNow = () => ipc.send('tdoc_sync_now')
 export const tdocImport = (id, sheetId) => ipc.send('tdoc_import', { id, sheetId })
 export const tdocImportAll = () => ipc.send('tdoc_import_all')
 export const tdocPush = (id, sheetId) => ipc.send('tdoc_push', { id, sheetId })
+export const tdocIgnoreMgrOnly = (ids) => ipc.send('tdoc_ignore_mgr_only', { ids })
+export const tdocUnignoreMgrOnly = (ids) => ipc.send('tdoc_unignore_mgr_only', { ids })
 export const tdocResolve = (id, cond, useSheet, sheetId) =>
   ipc.send('tdoc_resolve', { id, cond, useSheet, sheetId })
