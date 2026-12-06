@@ -16,6 +16,21 @@
   const FC = window.FurimaCopy;
   if (!FC) return;
 
+  // Yahoo の JSON-LD は name / description が HTML エスケープされたまま
+  // 入っている (実測 2026-12-06, r1255165503: name は
+  // "Pixel Watch 3/2&amp;Fitbit ..." で、JSON として読んでも &amp; は
+  // 戻らない)。そのままコピーするとタイトルに "&amp;" が写るため、
+  // JSON-LD 由来の文字列だけ textarea で 1 回だけデコードする。
+  // DOM 由来の文字列はブラウザが復号済みなので対象にしない (二重復号で
+  // 壊れる)。売り手が実際に "&amp;" と打った題名は Yahoo 側で
+  // "&amp;amp;" になるため、1 回の復号で元に戻る。
+  function decodeEntities(s) {
+    if (typeof s !== "string" || s.indexOf("&") === -1) return s;
+    const ta = document.createElement("textarea");
+    ta.innerHTML = s;
+    return ta.value;
+  }
+
   function extractFromJsonLd() {
     for (const node of FC.dom.jsonLdList()) {
       const type = node["@type"];
@@ -24,8 +39,8 @@
       const offers = Array.isArray(node.offers) ? node.offers[0] : node.offers;
       const images = node.image ? (Array.isArray(node.image) ? node.image : [node.image]) : [];
       return {
-        title: typeof node.name === "string" ? node.name : null,
-        description: typeof node.description === "string" ? node.description : null,
+        title: typeof node.name === "string" ? decodeEntities(node.name) : null,
+        description: typeof node.description === "string" ? decodeEntities(node.description) : null,
         price: offers ? FC.parsePrice(offers.price) : null,
         imageUrls: images.filter((x) => typeof x === "string"),
       };
