@@ -281,6 +281,8 @@ function createInventoryV2(dbs) {
         updatedAt: now,
       }
       if (data.auto_delist !== undefined) $set.auto_delist = !!data.auto_delist
+      // 规格标签 (v0.3.29): 只存不用, 扣库存/下架/补货都不读它。
+      if (data.variant_id !== undefined) $set.variant_id = data.variant_id ? String(data.variant_id) : null
       // 手で生きたリンクを結んだ = 出品中として扱う。ID が変わった場合は
       // 出品時刻も付け替える（下架の残存優先順位は listed_at 基準）。
       $set.listing_state = 'live'
@@ -304,6 +306,7 @@ function createInventoryV2(dbs) {
       auto_restock: autoRestock,
       auto_delist: !!(data && data.auto_delist),
       quota: data.quota != null && data.quota !== '' ? Math.max(0, Number(data.quota)) : null,
+      variant_id: data && data.variant_id ? String(data.variant_id) : null,
       sold_count: 0,
       status: 'active',
       error: null,

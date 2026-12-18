@@ -10,6 +10,7 @@
     conditions, nodes, defaultCondition, conditionName, nodeLabel,
     recordsFor, recordsForCondition, conditionStock, conditionSold, stockedConditions,
     platformName, saveCondition, deleteConditionById, saveListing, deleteListingById,
+    variantsOf, variantNameOf, variantTotals, variantColSum, saveProductVariants,
     relistListing, claimListing, fixListingNode, setListingState,
     delistListingNow, relistListingNow,
     taskList,
@@ -380,11 +381,57 @@
     (taskList.value || []).some(
       (t) => t.type === 'manual-delist' && t.status === 'manual' && t.product_no === productNo
     );
+  // ---- 规格 (v0.3.29): 商品ごとの规格×状態マトリクス。記録専用 ----
+  const variantEdit = reactive({});
+  const variantEditFor = (record) => {
+    if (!variantEdit[record.product_no]) {
+      const stock = {};
+      for (const v of variantsOf(record)) {
+        stock[v.id] = { ...((record.variant_stock || {})[v.id] || {}) };
+      }
+      variantEdit[record.product_no] = {
+        variants: variantsOf(record).map((v) => ({ id: v.id, name: v.name })),
+        stock,
+      };
+    }
+    return variantEdit[record.product_no];
+  };
+  const addVariantRow = (record) => {
+    const ve = variantEditFor(record);
+    const id = 'var-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    ve.variants.push({ id, name: '' });
+    ve.stock[id] = {};
+  };
+  const removeVariantRow = (record, variantId) => {
+    const ve = variantEditFor(record);
+    ve.variants = ve.variants.filter((v) => v.id !== variantId);
+    delete ve.stock[variantId];
+  };
+  const variantRowTotal = (ve, variantId) =>
+    Object.values(ve.stock[variantId] || {}).reduce((a, n) => a + Math.max(0, Number(n) || 0), 0);
+  const variantEditColSum = (ve, condId) =>
+    ve.variants.reduce((a, v) => a + Math.max(0, Number((ve.stock[v.id] || {})[condId]) || 0), 0);
+  const saveVariants = (record) => {
+    const ve = variantEditFor(record);
+    const variants = ve.variants
+      .map((v) => ({ id: v.id, name: String(v.name || '').trim() }))
+      .filter((v) => v.name);
+    const stock = {};
+    for (const v of variants) stock[v.id] = { ...(ve.stock[v.id] || {}) };
+    saveProductVariants(record.product_no, variants, stock);
+    record.variants = variants;
+    record.variant_stock = stock;
+    variantEdit[record.product_no] = { variants: variants.map((v) => ({ ...v })), stock: cloneDeep(stock) };
+  };
+  const variantOptionsFor = (product) => [
+    { value: '', label: '未設定' },
+    ...variantsOf(product).map((v) => ({ value: v.id, label: v.name })),
+  ];
   const listingEditFlag = ref(false);
   const listingEdit = reactive({
     id: null, product_no: '', condition_id: null, platform: 'mercari',
     listing: '', node_id: '', auto_restock: true, auto_delist: false, quota: null,
-    listing_state: 'live',
+    listing_state: 'live', variant_id: '',
   });
   const openListingEdit = (record, conditionId) => {
     if (record) {
@@ -397,6 +444,7 @@
       listingEdit.auto_restock = !!record.auto_restock
       listingEdit.auto_delist = !!record.auto_delist
       listingEdit.quota = record.quota != null ? record.quota : null
+      listingEdit.variant_id = record.variant_id || ''
     } else {
       listingEdit.id = null
       listingEdit.product_no = refDetailProductNo.value
@@ -411,6 +459,7 @@
       listingEdit.auto_restock = true
       listingEdit.auto_delist = false
       listingEdit.quota = null
+      listingEdit.variant_id = ''
     }
     listingEditFlag.value = true
   };
@@ -425,6 +474,7 @@
       auto_restock: listingEdit.auto_restock,
       auto_delist: listingEdit.auto_delist,
       quota: listingEdit.quota === '' ? null : listingEdit.quota,
+      variant_id: listingEdit.variant_id || null,
       listing_state: listingEdit.id ? undefined : listingEdit.listing_state,
     })
     listingEditFlag.value = false
@@ -512,6 +562,44 @@
       <div class="expanded">
         <div class="expanded-name">{{ record.product_name }}</div>
         <div style="white-space: pre-line;">{{ record.product_content }}</div>
+        <div class="variant-box">
+          <div class="variant-head">
+            <span class="variant-title">规格</span>
+            <a-button size="small" @click="addVariantRow(record)">规格追加</a-button>
+            <a-button size="small" type="primary" @click="saveVariants(record)">保存</a-button>
+          </div>
+          <table v-if="variantEditFor(record).variants.length" class="variant-table">
+            <thead>
+              <tr>
+                <th>规格</th>
+                <th v-for="c in conditions" :key="c._id">{{ c.name }}</th>
+                <th>合計</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="v in variantEditFor(record).variants" :key="v.id">
+                <td><a-input v-model:value="v.name" size="small" placeholder="例：L" style="width: 90px" /></td>
+                <td v-for="c in conditions" :key="c._id">
+                  <a-input-number v-model:value="variantEditFor(record).stock[v.id][c._id]" size="small" :min="0" style="width: 64px" />
+                </td>
+                <td>{{ variantRowTotal(variantEditFor(record), v.id) }}</td>
+                <td><a-button size="small" type="text" danger @click="removeVariantRow(record, v.id)">削除</a-button></td>
+              </tr>
+              <tr class="variant-foot">
+                <td>合計</td>
+                <td
+                  v-for="c in conditions"
+                  :key="c._id"
+                  :class="{ 'variant-mismatch': variantEditColSum(variantEditFor(record), c._id) !== conditionStock(record, c._id) }"
+                >{{ variantEditColSum(variantEditFor(record), c._id) }}<span class="variant-stock-ref"> / 在庫{{ conditionStock(record, c._id) }}</span></td>
+                <td></td>
+                <td></td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-else class="variant-empty">规格未設定（サイズ等の规格がある商品だけ追加してください）</div>
+        </div>
       </div>
     </template>
     <template #expandColumnTitle>
@@ -539,6 +627,9 @@
             <div v-for="l in mapLines(record.condition_stock)" :key="l.id">{{ l.name }} {{ l.count }}</div>
           </div>
         </template>
+        <div v-if="variantTotals(record).length" class="stock-lines">
+          <div v-for="t in variantTotals(record)" :key="t.id">{{ t.name }}×{{ t.total }}</div>
+        </div>
       </template>
       <template v-else-if="column.key === 'selled_num'">
         <span>{{ record.selled_num }}</span>
@@ -566,7 +657,7 @@
               v-for="r in recordsFor(record.product_no)"
               :key="r._id"
               :color="r.error ? 'red' : (r.auto_restock ? 'green' : 'blue')"
-            >{{ platformName(r.platform) }}{{ r.error ? ' エラー' : (r.auto_restock ? ' 自動' : '') }}{{ listingStateLabel(r) ? ' ' + listingStateLabel(r) : '' }}{{ r.node_id ? ' ·' + nodeLabel(r.node_id) : '' }}</a-tag>
+            >{{ platformName(r.platform) }}{{ r.error ? ' エラー' : (r.auto_restock ? ' 自動' : '') }}{{ listingStateLabel(r) ? ' ' + listingStateLabel(r) : '' }}{{ r.node_id ? ' ·' + nodeLabel(r.node_id) : '' }}{{ variantNameOf(record, r.variant_id) ? ' ·' + variantNameOf(record, r.variant_id) : '' }}</a-tag>
             <a-tag v-if="hasManualDelist(record.product_no)" color="red">手動下架</a-tag>
           </template>
           <span v-else class="ref-none">未設定</span>
@@ -649,6 +740,7 @@
                   <span class="rec-meta">{{ nodeLabel(r.node_id) }}</span>
                   <a class="link" @click="urlClick(r.listing_url)">{{ r.listing_id }}</a>
                   <span class="rec-chip">状態 <b>{{ listingStateLabel(r) || '出品中' }}</b></span>
+                  <span v-if="variantNameOf(refDetailProduct, r.variant_id)" class="rec-chip">规格 <b>{{ variantNameOf(refDetailProduct, r.variant_id) }}</b></span>
                   <span class="rec-chip">配額 <b>{{ r.quota != null ? r.quota : '無制限' }}</b></span>
                   <span class="rec-chip">販売 <b>{{ r.sold_count || 0 }}</b></span>
                   <span class="rec-chip">補充 <b>{{ r.auto_restock ? 'ON' : 'OFF' }}</b></span>
@@ -749,6 +841,9 @@
       </a-form-item>
       <a-form-item v-if="!listingEdit.id" label="状態">
         <a-select v-model:value="listingEdit.condition_id" :options="conditionOptions" />
+      </a-form-item>
+      <a-form-item v-if="variantsOf(refDetailProduct).length" label="规格">
+        <a-select v-model:value="listingEdit.variant_id" :options="variantOptionsFor(refDetailProduct)" />
       </a-form-item>
       <a-form-item label="商品リンクまたはID">
         <a-input v-model:value="listingEdit.listing" placeholder="例：https://jp.mercari.com/item/m12345678901 / w123456789" />
@@ -870,6 +965,46 @@
 .ref-detail-line {
   margin: 2px 0;
   word-break: break-all;
+}
+.variant-box {
+  margin-top: 12px;
+  border-top: 1px dashed #e5e8ee;
+  padding-top: 10px;
+}
+.variant-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.variant-title {
+  font-weight: 600;
+}
+.variant-table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.variant-table th,
+.variant-table td {
+  padding: 3px 6px;
+  text-align: left;
+  vertical-align: middle;
+}
+.variant-foot td {
+  border-top: 1px solid #e5e8ee;
+  color: #5b6472;
+}
+.variant-mismatch {
+  color: #cf1322;
+  font-weight: 600;
+}
+.variant-stock-ref {
+  color: #9aa1ad;
+  font-weight: 400;
+}
+.variant-empty {
+  color: #9aa1ad;
+  font-size: 12px;
 }
 .stock-lines {
   font-size: 11px;

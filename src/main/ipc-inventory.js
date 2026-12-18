@@ -25,6 +25,45 @@ function registerInventoryIpc(ctx) {
     if (result.ok) ctx.sendInventoryMeta()
   })
 
+  // 规格 (v0.3.29): 商品ごとの规格定義 + 规格×状態の記録数量。
+  // 記録専用で、状態在庫 (condition_stock) のエンジンには一切触れない。
+  ipcMain.on('product_variants_save', async (e, data) => {
+    try {
+      const productNo = String((data && data.product_no) || '').trim()
+      if (!productNo) throw new Error('商品管理番号が指定されていません。')
+      const product = await ctx.dbFindOne(ctx.db, { product_no: productNo })
+      if (!product) throw new Error('商品が見つかりません。')
+      const condIds = new Set((await ctx.inventory.listConditions()).map((c) => c._id))
+      const seen = new Set()
+      const variants = []
+      for (const v of Array.isArray(data.variants) ? data.variants.slice(0, 50) : []) {
+        const name = String((v && v.name) || '').trim().slice(0, 40)
+        if (!name) continue
+        let id = String((v && v.id) || '')
+        if (!id || seen.has(id)) id = 'var-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
+        seen.add(id)
+        variants.push({ id, name })
+      }
+      const variant_stock = {}
+      const rawStock = (data && data.variant_stock) || {}
+      for (const v of variants) {
+        const row = rawStock[v.id] || {}
+        const clean = {}
+        for (const [condId, qty] of Object.entries(row)) {
+          if (!condIds.has(condId)) continue
+          const n = Math.max(0, Math.min(100000, Math.floor(Number(qty) || 0)))
+          if (n > 0) clean[condId] = n
+        }
+        variant_stock[v.id] = clean
+      }
+      await ctx.dbUpdate(ctx.db, { product_no: productNo }, { $set: { variants, variant_stock } })
+      ctx.refreshRenderer()
+      e.sender.send('product_variants_result', { ok: true, product_no: productNo, variants, variant_stock })
+    } catch (err) {
+      e.sender.send('product_variants_result', { ok: false, error: err && err.message ? err.message : String(err) })
+    }
+  })
+
   ipcMain.on('listing_save', async (e, data) => {
     const result = ctx.inventory
       ? await ctx.inventory.saveListing(data || {})
