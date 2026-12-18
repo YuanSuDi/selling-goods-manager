@@ -35,10 +35,12 @@ function registerInventoryIpc(ctx) {
       if (!product) throw new Error('商品が見つかりません。')
       const condIds = new Set((await ctx.inventory.listConditions()).map((c) => c._id))
       const seen = new Set()
+      const seenNames = new Set()
       const variants = []
       for (const v of Array.isArray(data.variants) ? data.variants.slice(0, 50) : []) {
         const name = String((v && v.name) || '').trim().slice(0, 40)
-        if (!name) continue
+        if (!name || seenNames.has(name)) continue
+        seenNames.add(name)
         let id = String((v && v.id) || '')
         if (!id || seen.has(id)) id = 'var-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
         seen.add(id)
@@ -57,6 +59,18 @@ function registerInventoryIpc(ctx) {
         variant_stock[v.id] = clean
       }
       await ctx.dbUpdate(ctx.db, { product_no: productNo }, { $set: { variants, variant_stock } })
+      // 削除された规格を指すレコードのタグを掃除する（表示が空欄化したり
+      // 編集ドロップダウンに生IDが出たりしないように）。
+      const aliveIds = new Set(variants.map((v) => v.id))
+      const recs = await ctx.inventory.listListings(productNo)
+      let cleared = 0
+      for (const r of recs) {
+        if (r.variant_id && !aliveIds.has(r.variant_id)) {
+          await ctx.inventory.updateListing(r._id, { variant_id: null })
+          cleared++
+        }
+      }
+      if (cleared) ctx.sendInventoryMeta()
       ctx.refreshRenderer()
       e.sender.send('product_variants_result', { ok: true, product_no: productNo, variants, variant_stock })
     } catch (err) {

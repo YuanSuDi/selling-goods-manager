@@ -523,6 +523,21 @@ export const variantColSum = (product, conditionId) => {
 }
 export const saveProductVariants = (product_no, variants, variant_stock) =>
   ipc.send('product_variants_save', { product_no, variants, variant_stock })
+// 规格保存の結果。成功時はバックエンドの正規化済みデータでレンダラー側を
+// 上書きし、失敗時はエラー表示 + variantSaveEvent で編集状態を巻き戻す
+// （楽観更新のまま「保存できたつもり」にならないように）。
+export const variantSaveEvent = ref(null)
+ipc.on('product_variants_result', (e, result) => {
+  handleMetaResult(result, null)
+  if (result && result.ok) {
+    const row = dataSource.value.find((p) => p.product_no === result.product_no)
+    if (row) {
+      row.variants = result.variants
+      row.variant_stock = result.variant_stock
+    }
+  }
+  variantSaveEvent.value = { ...(result || {}), at: Date.now() }
+})
 export const deleteListingById = (id) => ipc.send('listing_delete', { id })
 export const relistListing = (id) => ipc.send('listing_relist', { id })
 export const delistListingNow = (id) => ipc.send('listing_delist_now', { id })
@@ -586,20 +601,6 @@ ipc.on('health_result', (e, result) =>
   )
 )
 
-// ---- 腾讯文档同步 ----
-// メインプロセスが tdoc-sync.json（設定・スナップショット・前回結果）を
-// 正本に持ち、tdoc_state で配信する。Token 本体はレンダラーへ送らない。
-export const tdocState = ref(null)
-export const tdocSheets = ref(null)
-ipc.on('tdoc_state', (e, state) => {
-  tdocState.value = state || null
-})
-ipc.on('tdoc_sheets', (e, result) => {
-  tdocSheets.value = result || null
-})
-ipc.send('tdoc_get_state')
-export const tdocLoadState = () => ipc.send('tdoc_get_state')
-
 // ---- アプリ更新 ----
 // メインプロセスが electron-updater の状態（检查中・最新・下载中・已下载）を
 // updater_state で配信する。手動チェックと定時チェック（起動時 + 4 時間ごと）。
@@ -610,13 +611,3 @@ ipc.on('updater_state', (e, state) => {
 ipc.send('get_updater_state')
 export const checkForUpdates = () => ipc.send('check_for_updates')
 export const quitAndInstallUpdate = () => ipc.send('quit_and_install')
-export const tdocSaveSettings = (data) => ipc.send('tdoc_save_settings', data)
-export const tdocListSheets = (data) => ipc.send('tdoc_list_sheets', data || {})
-export const tdocSyncNow = () => ipc.send('tdoc_sync_now')
-export const tdocImport = (id, sheetId) => ipc.send('tdoc_import', { id, sheetId })
-export const tdocImportAll = () => ipc.send('tdoc_import_all')
-export const tdocPush = (id, sheetId) => ipc.send('tdoc_push', { id, sheetId })
-export const tdocIgnoreMgrOnly = (ids) => ipc.send('tdoc_ignore_mgr_only', { ids })
-export const tdocIgnoreDocOnly = (keys) => ipc.send('tdoc_ignore_doc_only', { keys })
-export const tdocResolve = (id, cond, useSheet, sheetId) =>
-  ipc.send('tdoc_resolve', { id, cond, useSheet, sheetId })

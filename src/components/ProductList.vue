@@ -10,7 +10,7 @@
     conditions, nodes, defaultCondition, conditionName, nodeLabel,
     recordsFor, recordsForCondition, conditionStock, conditionSold, stockedConditions,
     platformName, saveCondition, deleteConditionById, saveListing, deleteListingById,
-    variantsOf, variantNameOf, variantTotals, variantColSum, saveProductVariants,
+    variantsOf, variantNameOf, variantTotals, variantColSum, saveProductVariants, variantSaveEvent,
     relistListing, claimListing, fixListingNode, setListingState,
     delistListingNow, relistListingNow,
     taskList,
@@ -418,11 +418,21 @@
       .filter((v) => v.name);
     const stock = {};
     for (const v of variants) stock[v.id] = { ...(ve.stock[v.id] || {}) };
+    // 楽観更新はしない。結果は variantSaveEvent で受け取り、
+    // 成功時は正規化済みデータへ、失敗時は保存前の状態へ戻す。
     saveProductVariants(record.product_no, variants, stock);
-    record.variants = variants;
-    record.variant_stock = stock;
-    variantEdit[record.product_no] = { variants: variants.map((v) => ({ ...v })), stock: cloneDeep(stock) };
   };
+  watch(variantSaveEvent, (ev) => {
+    if (!ev || !ev.product_no) return;
+    if (ev.ok) {
+      variantEdit[ev.product_no] = {
+        variants: (ev.variants || []).map((v) => ({ id: v.id, name: v.name })),
+        stock: cloneDeep(ev.variant_stock || {}),
+      };
+    } else {
+      delete variantEdit[ev.product_no];
+    }
+  });
   const variantOptionsFor = (product) => [
     { value: '', label: '未設定' },
     ...variantsOf(product).map((v) => ({ value: v.id, label: v.name })),
