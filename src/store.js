@@ -289,6 +289,7 @@ export const editInfoByPrice = ref(0)
 export const editInfoByProductNo = ref('')
 export const editInfoByUrl = ref('')
 export const editInfoByMainImg = ref('')
+export const editInfoByImgDir = ref('')
 
 export const editInfo = (product_no) => {
   for (let i = 0; i < dataSource.value.length; i++) {
@@ -299,6 +300,7 @@ export const editInfo = (product_no) => {
       editInfoByPrice.value = cloneDeep(dataSource.value[i].amazon_price)
       editInfoByUrl.value = cloneDeep(dataSource.value[i].amazon_url)
       editInfoByMainImg.value = normalizeProductImageUrl(dataSource.value[i].product_img)
+      editInfoByImgDir.value = cloneDeep(dataSource.value[i].product_img_dir || '')
       editInfoFlag.value = true
       break
     }
@@ -441,6 +443,10 @@ ipc.on('main_image_selected', (e, filePath) => {
   if (filePath) editInfoByMainImg.value = filePath
 })
 
+export const selectEditImageDir = () => ipc.send('select_edit_image_dir')
+ipc.on('edit_image_dir_selected', (e, dirPath) => {
+  if (dirPath) editInfoByImgDir.value = dirPath
+})
 export const selectImageDir = () => ipc.send('select_image_dir')
 ipc.on('image_dir_selected', (e, dirPath) => {
   if (dirPath) product_img_dir.value = dirPath

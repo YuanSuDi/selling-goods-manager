@@ -1192,6 +1192,18 @@ async function createWindow() {
     }
   })
 
+  // 写真パス（フォルダ）の選択ダイアログ（商品情報編集用。追加系フォームとは
+  // 別チャンネルにして、共有ref product_img_dir と干渉させない）
+  ipcMain.on('select_edit_image_dir', async (e) => {
+    const result = await dialog.showOpenDialog(window, {
+      title: '写真フォルダを選択',
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    if (!result.canceled && result.filePaths && result.filePaths[0]) {
+      e.sender.send('edit_image_dir_selected', result.filePaths[0])
+    }
+  })
+
   // 写真パス（フォルダ）の選択ダイアログ（追加/クイック追加/画像DLフォーム用）
   ipcMain.on('select_image_dir', async (e) => {
     const result = await dialog.showOpenDialog(window, {
@@ -1357,6 +1369,7 @@ async function createWindow() {
        amazon_url: data.amazon_url,
     }
      if (data.product_img !== undefined) $set.product_img = data.product_img
+     if (data.product_img_dir !== undefined) $set.product_img_dir = data.product_img_dir
     db.update({product_no: data.product_no}, { $set }, (err) => {
       if (err) console.error('[manager] failed to update product:', err)
       else refreshRenderer()
