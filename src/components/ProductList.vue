@@ -210,14 +210,27 @@
   }
 
   //入库添加（v0.2.0: 状態を選んで、その状態の在庫を増やす）
+  // 规格がある商品は规格も選べる（記録専用: variant_stock を同期するだけ）
+  const adjustVariantStock = (product, variantId, condId, delta) => {
+    if (!product || !variantId || !condId || !delta) return
+    const stock = cloneDeep(product.variant_stock || {})
+    if (!stock[variantId]) stock[variantId] = {}
+    stock[variantId][condId] = Math.max(0, (Number(stock[variantId][condId]) || 0) + delta)
+    saveProductVariants(product.product_no, variantsOf(product), stock)
+  }
   let addProductFlag = ref(false);
   let addProductCount = ref(0);
   let addCondId = ref(null);
+  let addVariantId = ref('');
+  const addProductRec = computed(
+    () => dataSource.value.find((p) => p.product_no === currentItemNo.value) || null
+  );
   const addProduct = product_no => {
     addProductFlag.value = true
     currentItemNo.value = product_no
     const dc = defaultCondition.value
     addCondId.value = dc ? dc._id : null
+    addVariantId.value = ''
   };
   const addProductConfirmed = () => {
     addProductFlag.value = false
@@ -227,8 +240,10 @@
     const cur = rec.condition_stock ? Number(rec.condition_stock[condId] || 0) : Number(rec.sku || 0)
     let data = { product_no: currentItemNo.value, condition_id: condId, sku: cur + addProductCount.value }
     window.ipcRenderer.send('addProductCount', data)
+    adjustVariantStock(rec, addVariantId.value, condId, Number(addProductCount.value) || 0)
     currentItemNo.value = ""
     addProductCount.value = 0
+    addVariantId.value = ''
   }
 
   // ---- v0.2.0: 状態別表示ヘルパー ----
@@ -243,12 +258,13 @@
     ...nodes.value.map((n) => ({ value: n._id, label: n.name || ('無名（' + String(n._id).slice(0, 6) + '）') })),
   ]);
 
-  // ---- 1件販売（状態→売れた出品の順に選択） ----
+  // ---- 1件販売（状態→売れた出品→规格の順に選択） ----
   const salePickFlag = ref(false);
   const salePickStep = ref('condition');
   const salePickProductNo = ref('');
   const salePickCondId = ref(null);
   const salePickRecordId = ref(null);
+  const salePickVariantId = ref('');
   const salePickProduct = computed(
     () => dataSource.value.find((p) => p.product_no === salePickProductNo.value) || null
   );
@@ -257,8 +273,21 @@
       ? recordsForCondition(salePickProductNo.value, salePickCondId.value)
       : []
   );
+  const salePickVariants = computed(() => variantsOf(salePickProduct.value));
+  const variantCountOf = (product, variantId, condId) =>
+    Math.max(0, Number(((product && product.variant_stock) || {})[variantId]?.[condId]) || 0);
+  // 规格ステップへ: 選んだ出品に规格タグがあれば初期値にする
+  const gotoVariantStep = () => {
+    const rec = salePickRecords.value.find((r) => r._id === salePickRecordId.value)
+    salePickVariantId.value =
+      rec && salePickVariants.value.some((v) => v.id === rec.variant_id) ? rec.variant_id : ''
+    salePickStep.value = 'variant'
+    salePickFlag.value = true
+  };
   const doSell = () => {
     selledItem(salePickProductNo.value, salePickCondId.value, salePickRecordId.value)
+    adjustVariantStock(salePickProduct.value, salePickVariantId.value, salePickCondId.value, -1)
+    salePickVariantId.value = ''
     salePickFlag.value = false
   };
   const onSellClick = (record) => {
@@ -267,6 +296,8 @@
     salePickProductNo.value = record.product_no
     salePickCondId.value = stocked[0].id
     salePickRecordId.value = null
+    salePickVariantId.value = ''
+    const hasVariants = variantsOf(record).length > 0
     if (stocked.length > 1) {
       salePickStep.value = 'condition'
       salePickFlag.value = true
@@ -279,7 +310,9 @@
       salePickRecordId.value = recs[0]._id
       salePickFlag.value = true
     } else {
-      selledItem(record.product_no, stocked[0].id, recs.length === 1 ? recs[0]._id : null)
+      salePickRecordId.value = recs.length === 1 ? recs[0]._id : null
+      if (hasVariants) gotoVariantStep()
+      else doSell()
     }
   };
   const confirmSalePick = () => {
@@ -291,6 +324,12 @@
         return
       }
       salePickRecordId.value = recs.length === 1 ? recs[0]._id : null
+      if (salePickVariants.value.length) return gotoVariantStep()
+      return doSell()
+    }
+    if (salePickStep.value === 'record') {
+      if (salePickVariants.value.length) return gotoVariantStep()
+      return doSell()
     }
     doSell()
   };
@@ -700,6 +739,13 @@
           :options="conditions.map((c) => ({ value: c._id, label: c.name + (c.isDefault ? '（既定）' : '') }))"
         />
       </a-form-item>
+      <a-form-item v-if="variantsOf(addProductRec).length" label="规格">
+        <a-select
+          v-model:value="addVariantId"
+          style="width: 100%"
+          :options="[{ value: '', label: '未指定' }, ...variantsOf(addProductRec).map((v) => ({ value: v.id, label: v.name }))]"
+        />
+      </a-form-item>
       <a-form-item label="入荷数">
         <a-input-number v-model:value="addProductCount" style="width: 100%" />
       </a-form-item>
@@ -806,16 +852,25 @@
     </template>
   </a-modal>
 
-  <a-modal v-model:open="salePickFlag" :title="salePickStep === 'condition' ? '販売する状態を選択' : '売れた出品を選択'" @ok="confirmSalePick">
+  <a-modal v-model:open="salePickFlag" :title="salePickStep === 'condition' ? '販売する状態を選択' : salePickStep === 'variant' ? '売れた规格を選択' : '売れた出品を選択'" @ok="confirmSalePick">
     <a-radio-group v-if="salePickStep === 'condition' && salePickProduct" v-model:value="salePickCondId" style="display: flex; flex-direction: column; gap: 8px;">
       <a-radio v-for="c in stockedConditions(salePickProduct)" :key="c.id" :value="c.id">
         {{ c.name }}（在庫 {{ c.count }}）
       </a-radio>
     </a-radio-group>
+    <template v-else-if="salePickStep === 'variant'">
+      <a-radio-group v-model:value="salePickVariantId" style="display: flex; flex-direction: column; gap: 8px;">
+        <a-radio v-for="v in salePickVariants" :key="v.id" :value="v.id">
+          {{ v.name }}（{{ conditionName(salePickCondId) }} 記録 {{ variantCountOf(salePickProduct, v.id, salePickCondId) }}）
+        </a-radio>
+        <a-radio value="">未指定（规格の記録は変えない）</a-radio>
+      </a-radio-group>
+      <p style="color: #8a919c; font-size: 12px; margin-top: 8px;">规格は記録専用です。在庫の引き落としと下架判定は状態の在庫だけで行います。</p>
+    </template>
     <template v-else>
       <a-radio-group v-model:value="salePickRecordId" style="display: flex; flex-direction: column; gap: 8px;">
         <a-radio v-for="r in salePickRecords" :key="r._id" :value="r._id">
-          {{ platformName(r.platform) }} {{ r.listing_id }}（{{ nodeLabel(r.node_id) }}）<span v-if="!r.auto_restock"> ※自動補充OFF</span>
+          {{ platformName(r.platform) }} {{ r.listing_id }}（{{ nodeLabel(r.node_id) }}）<span v-if="variantNameOf(salePickProduct, r.variant_id)"> · {{ variantNameOf(salePickProduct, r.variant_id) }}</span><span v-if="!r.auto_restock"> ※自動補充OFF</span>
         </a-radio>
       </a-radio-group>
       <p style="color: #8a919c; font-size: 12px; margin-top: 8px;">売れたのは1点だけです。補充されるのは、ここで選んだ出品だけです。</p>
