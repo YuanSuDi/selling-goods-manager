@@ -502,24 +502,13 @@ export const saveCondition = (data) => ipc.send('condition_save', data)
 export const deleteConditionById = (id) => ipc.send('condition_delete', { id })
 export const saveListing = (data) => ipc.send('listing_save', data)
 
-// ---- 规格 (v0.3.29): 商品ごとの规格定義 + 规格×状態の記録数量。記録専用 ----
+// ---- 规格 (v0.3.29): 商品ごとの规格種類だけ。数量は持たない
+// （2026-12-20 ユーザ判断: 规格は種類の記録だけでよい） ----
 export const variantsOf = (product) => (product && Array.isArray(product.variants) ? product.variants : [])
 export const variantNameOf = (product, variantId) => {
   if (!variantId) return ''
   const v = variantsOf(product).find((x) => x.id === variantId)
   return v ? v.name : ''
-}
-export const variantTotals = (product) => {
-  const stock = (product && product.variant_stock) || {}
-  return variantsOf(product).map((v) => ({
-    id: v.id,
-    name: v.name,
-    total: Object.values(stock[v.id] || {}).reduce((a, n) => a + Math.max(0, Number(n) || 0), 0),
-  }))
-}
-export const variantColSum = (product, conditionId) => {
-  const stock = (product && product.variant_stock) || {}
-  return variantsOf(product).reduce((a, v) => a + Math.max(0, Number((stock[v.id] || {})[conditionId]) || 0), 0)
 }
 export const saveProductVariants = (product_no, variants, variant_stock) =>
   ipc.send('product_variants_save', { product_no, variants, variant_stock })

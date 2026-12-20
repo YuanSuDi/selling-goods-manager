@@ -171,6 +171,7 @@ async function setConditionStock(product, conditionId, nextStock) {
   return total
 }
 
+
 // 抽出モジュール（src/main/*）へ渡す共有コンテキスト。実体はこのファイルの
 // モジュール状態で、getter 経由で常に最新を返す（初期化順序に依存しない）。
 const ctx = {

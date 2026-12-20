@@ -10,7 +10,7 @@
     conditions, nodes, defaultCondition, conditionName, nodeLabel,
     recordsFor, recordsForCondition, conditionStock, conditionSold, stockedConditions,
     platformName, saveCondition, deleteConditionById, saveListing, deleteListingById,
-    variantsOf, variantNameOf, variantTotals, variantColSum, saveProductVariants, variantSaveEvent,
+    variantsOf, variantNameOf, saveProductVariants, variantSaveEvent,
     relistListing, claimListing, fixListingNode, setListingState,
     delistListingNow, relistListingNow,
     taskList,
@@ -210,27 +210,14 @@
   }
 
   //入库添加（v0.2.0: 状態を選んで、その状態の在庫を増やす）
-  // 规格がある商品は规格も選べる（記録専用: variant_stock を同期するだけ）
-  const adjustVariantStock = (product, variantId, condId, delta) => {
-    if (!product || !variantId || !condId || !delta) return
-    const stock = cloneDeep(product.variant_stock || {})
-    if (!stock[variantId]) stock[variantId] = {}
-    stock[variantId][condId] = Math.max(0, (Number(stock[variantId][condId]) || 0) + delta)
-    saveProductVariants(product.product_no, variantsOf(product), stock)
-  }
   let addProductFlag = ref(false);
   let addProductCount = ref(0);
   let addCondId = ref(null);
-  let addVariantId = ref('');
-  const addProductRec = computed(
-    () => dataSource.value.find((p) => p.product_no === currentItemNo.value) || null
-  );
   const addProduct = product_no => {
     addProductFlag.value = true
     currentItemNo.value = product_no
     const dc = defaultCondition.value
     addCondId.value = dc ? dc._id : null
-    addVariantId.value = ''
   };
   const addProductConfirmed = () => {
     addProductFlag.value = false
@@ -240,10 +227,8 @@
     const cur = rec.condition_stock ? Number(rec.condition_stock[condId] || 0) : Number(rec.sku || 0)
     let data = { product_no: currentItemNo.value, condition_id: condId, sku: cur + addProductCount.value }
     window.ipcRenderer.send('addProductCount', data)
-    adjustVariantStock(rec, addVariantId.value, condId, Number(addProductCount.value) || 0)
     currentItemNo.value = ""
     addProductCount.value = 0
-    addVariantId.value = ''
   }
 
   // ---- v0.2.0: 状態別表示ヘルパー ----
@@ -258,13 +243,12 @@
     ...nodes.value.map((n) => ({ value: n._id, label: n.name || ('無名（' + String(n._id).slice(0, 6) + '）') })),
   ]);
 
-  // ---- 1件販売（状態→売れた出品→规格の順に選択） ----
+  // ---- 1件販売（状態→売れた出品の順に選択） ----
   const salePickFlag = ref(false);
   const salePickStep = ref('condition');
   const salePickProductNo = ref('');
   const salePickCondId = ref(null);
   const salePickRecordId = ref(null);
-  const salePickVariantId = ref('');
   const salePickProduct = computed(
     () => dataSource.value.find((p) => p.product_no === salePickProductNo.value) || null
   );
@@ -273,21 +257,8 @@
       ? recordsForCondition(salePickProductNo.value, salePickCondId.value)
       : []
   );
-  const salePickVariants = computed(() => variantsOf(salePickProduct.value));
-  const variantCountOf = (product, variantId, condId) =>
-    Math.max(0, Number(((product && product.variant_stock) || {})[variantId]?.[condId]) || 0);
-  // 规格ステップへ: 選んだ出品に规格タグがあれば初期値にする
-  const gotoVariantStep = () => {
-    const rec = salePickRecords.value.find((r) => r._id === salePickRecordId.value)
-    salePickVariantId.value =
-      rec && salePickVariants.value.some((v) => v.id === rec.variant_id) ? rec.variant_id : ''
-    salePickStep.value = 'variant'
-    salePickFlag.value = true
-  };
   const doSell = () => {
     selledItem(salePickProductNo.value, salePickCondId.value, salePickRecordId.value)
-    adjustVariantStock(salePickProduct.value, salePickVariantId.value, salePickCondId.value, -1)
-    salePickVariantId.value = ''
     salePickFlag.value = false
   };
   const onSellClick = (record) => {
@@ -296,8 +267,6 @@
     salePickProductNo.value = record.product_no
     salePickCondId.value = stocked[0].id
     salePickRecordId.value = null
-    salePickVariantId.value = ''
-    const hasVariants = variantsOf(record).length > 0
     if (stocked.length > 1) {
       salePickStep.value = 'condition'
       salePickFlag.value = true
@@ -310,9 +279,7 @@
       salePickRecordId.value = recs[0]._id
       salePickFlag.value = true
     } else {
-      salePickRecordId.value = recs.length === 1 ? recs[0]._id : null
-      if (hasVariants) gotoVariantStep()
-      else doSell()
+      selledItem(record.product_no, stocked[0].id, recs.length === 1 ? recs[0]._id : null)
     }
   };
   const confirmSalePick = () => {
@@ -324,12 +291,6 @@
         return
       }
       salePickRecordId.value = recs.length === 1 ? recs[0]._id : null
-      if (salePickVariants.value.length) return gotoVariantStep()
-      return doSell()
-    }
-    if (salePickStep.value === 'record') {
-      if (salePickVariants.value.length) return gotoVariantStep()
-      return doSell()
     }
     doSell()
   };
@@ -420,17 +381,13 @@
     (taskList.value || []).some(
       (t) => t.type === 'manual-delist' && t.status === 'manual' && t.product_no === productNo
     );
-  // ---- 规格 (v0.3.29): 商品ごとの规格×状態マトリクス。記録専用 ----
+  // ---- 规格 (v0.3.29): 商品ごとの规格種類だけ。数量は持たない
+  // （2026-12-20 ユーザ判断: 规格は種類の記録だけでよい） ----
   const variantEdit = reactive({});
   const variantEditFor = (record) => {
     if (!variantEdit[record.product_no]) {
-      const stock = {};
-      for (const v of variantsOf(record)) {
-        stock[v.id] = { ...((record.variant_stock || {})[v.id] || {}) };
-      }
       variantEdit[record.product_no] = {
         variants: variantsOf(record).map((v) => ({ id: v.id, name: v.name })),
-        stock,
       };
     }
     return variantEdit[record.product_no];
@@ -439,34 +396,26 @@
     const ve = variantEditFor(record);
     const id = 'var-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     ve.variants.push({ id, name: '' });
-    ve.stock[id] = {};
   };
   const removeVariantRow = (record, variantId) => {
     const ve = variantEditFor(record);
     ve.variants = ve.variants.filter((v) => v.id !== variantId);
-    delete ve.stock[variantId];
   };
-  const variantRowTotal = (ve, variantId) =>
-    Object.values(ve.stock[variantId] || {}).reduce((a, n) => a + Math.max(0, Number(n) || 0), 0);
-  const variantEditColSum = (ve, condId) =>
-    ve.variants.reduce((a, v) => a + Math.max(0, Number((ve.stock[v.id] || {})[condId]) || 0), 0);
   const saveVariants = (record) => {
     const ve = variantEditFor(record);
     const variants = ve.variants
       .map((v) => ({ id: v.id, name: String(v.name || '').trim() }))
       .filter((v) => v.name);
-    const stock = {};
-    for (const v of variants) stock[v.id] = { ...(ve.stock[v.id] || {}) };
     // 楽観更新はしない。結果は variantSaveEvent で受け取り、
     // 成功時は正規化済みデータへ、失敗時は保存前の状態へ戻す。
-    saveProductVariants(record.product_no, variants, stock);
+    // variant_stock は使わないので空で送り、旧数量データを消す。
+    saveProductVariants(record.product_no, variants, {});
   };
   watch(variantSaveEvent, (ev) => {
     if (!ev || !ev.product_no) return;
     if (ev.ok) {
       variantEdit[ev.product_no] = {
         variants: (ev.variants || []).map((v) => ({ id: v.id, name: v.name })),
-        stock: cloneDeep(ev.variant_stock || {}),
       };
     } else {
       delete variantEdit[ev.product_no];
@@ -617,36 +566,12 @@
             <a-button size="small" @click="addVariantRow(record)">规格追加</a-button>
             <a-button size="small" type="primary" @click="saveVariants(record)">保存</a-button>
           </div>
-          <table v-if="variantEditFor(record).variants.length" class="variant-table">
-            <thead>
-              <tr>
-                <th>规格</th>
-                <th v-for="c in conditions" :key="c._id">{{ c.name }}</th>
-                <th>合計</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="v in variantEditFor(record).variants" :key="v.id">
-                <td><a-input v-model:value="v.name" size="small" placeholder="例：L" style="width: 90px" /></td>
-                <td v-for="c in conditions" :key="c._id">
-                  <a-input-number v-model:value="variantEditFor(record).stock[v.id][c._id]" size="small" :min="0" style="width: 64px" />
-                </td>
-                <td>{{ variantRowTotal(variantEditFor(record), v.id) }}</td>
-                <td><a-button size="small" type="text" danger @click="removeVariantRow(record, v.id)">削除</a-button></td>
-              </tr>
-              <tr class="variant-foot">
-                <td>合計</td>
-                <td
-                  v-for="c in conditions"
-                  :key="c._id"
-                  :class="{ 'variant-mismatch': variantEditColSum(variantEditFor(record), c._id) !== conditionStock(record, c._id) }"
-                >{{ variantEditColSum(variantEditFor(record), c._id) }}<span class="variant-stock-ref"> / 在庫{{ conditionStock(record, c._id) }}</span></td>
-                <td></td>
-                <td></td>
-              </tr>
-            </tbody>
-          </table>
+          <div v-if="variantEditFor(record).variants.length" class="variant-list">
+            <div v-for="v in variantEditFor(record).variants" :key="v.id" class="variant-row">
+              <a-input v-model:value="v.name" size="small" placeholder="例：L" style="width: 140px" />
+              <a-button size="small" type="text" danger @click="removeVariantRow(record, v.id)">削除</a-button>
+            </div>
+          </div>
           <div v-else class="variant-empty">规格未設定（サイズ等の规格がある商品だけ追加してください）</div>
         </div>
       </div>
@@ -676,9 +601,6 @@
             <div v-for="l in mapLines(record.condition_stock)" :key="l.id">{{ l.name }} {{ l.count }}</div>
           </div>
         </template>
-        <div v-if="variantTotals(record).length" class="stock-lines">
-          <div v-for="t in variantTotals(record)" :key="t.id">{{ t.name }}×{{ t.total }}</div>
-        </div>
       </template>
       <template v-else-if="column.key === 'selled_num'">
         <span>{{ record.selled_num }}</span>
@@ -739,15 +661,8 @@
           :options="conditions.map((c) => ({ value: c._id, label: c.name + (c.isDefault ? '（既定）' : '') }))"
         />
       </a-form-item>
-      <a-form-item v-if="variantsOf(addProductRec).length" label="规格">
-        <a-select
-          v-model:value="addVariantId"
-          style="width: 100%"
-          :options="[{ value: '', label: '未指定' }, ...variantsOf(addProductRec).map((v) => ({ value: v.id, label: v.name }))]"
-        />
-      </a-form-item>
       <a-form-item label="入荷数">
-        <a-input-number v-model:value="addProductCount" style="width: 100%" />
+        <a-input-number v-model:value="addProductCount" :min="0" style="width: 100%" />
       </a-form-item>
     </a-form>
   </a-modal>
@@ -852,21 +767,12 @@
     </template>
   </a-modal>
 
-  <a-modal v-model:open="salePickFlag" :title="salePickStep === 'condition' ? '販売する状態を選択' : salePickStep === 'variant' ? '売れた规格を選択' : '売れた出品を選択'" @ok="confirmSalePick">
+  <a-modal v-model:open="salePickFlag" :title="salePickStep === 'condition' ? '販売する状態を選択' : '売れた出品を選択'" @ok="confirmSalePick">
     <a-radio-group v-if="salePickStep === 'condition' && salePickProduct" v-model:value="salePickCondId" style="display: flex; flex-direction: column; gap: 8px;">
       <a-radio v-for="c in stockedConditions(salePickProduct)" :key="c.id" :value="c.id">
         {{ c.name }}（在庫 {{ c.count }}）
       </a-radio>
     </a-radio-group>
-    <template v-else-if="salePickStep === 'variant'">
-      <a-radio-group v-model:value="salePickVariantId" style="display: flex; flex-direction: column; gap: 8px;">
-        <a-radio v-for="v in salePickVariants" :key="v.id" :value="v.id">
-          {{ v.name }}（{{ conditionName(salePickCondId) }} 記録 {{ variantCountOf(salePickProduct, v.id, salePickCondId) }}）
-        </a-radio>
-        <a-radio value="">未指定（规格の記録は変えない）</a-radio>
-      </a-radio-group>
-      <p style="color: #8a919c; font-size: 12px; margin-top: 8px;">规格は記録専用です。在庫の引き落としと下架判定は状態の在庫だけで行います。</p>
-    </template>
     <template v-else>
       <a-radio-group v-model:value="salePickRecordId" style="display: flex; flex-direction: column; gap: 8px;">
         <a-radio v-for="r in salePickRecords" :key="r._id" :value="r._id">
@@ -1045,27 +951,15 @@
 .variant-title {
   font-weight: 600;
 }
-.variant-table {
-  border-collapse: collapse;
-  font-size: 12px;
+.variant-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
-.variant-table th,
-.variant-table td {
-  padding: 3px 6px;
-  text-align: left;
-  vertical-align: middle;
-}
-.variant-foot td {
-  border-top: 1px solid #e5e8ee;
-  color: #5b6472;
-}
-.variant-mismatch {
-  color: #cf1322;
-  font-weight: 600;
-}
-.variant-stock-ref {
-  color: #9aa1ad;
-  font-weight: 400;
+.variant-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .variant-empty {
   color: #9aa1ad;
