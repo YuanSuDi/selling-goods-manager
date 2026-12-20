@@ -230,8 +230,8 @@ export const openImgDir = (dir) => {
 
 // v0.2.0: 状態を指定して販売する。在庫計算はメインプロセス側が
 // 状態別在庫に対して行うため、ここでは楽観更新をしない。
-export const selledItem = (product_no, condition_id, record_id) => {
-  ipc.send('selledItem', { product_no, condition_id: condition_id || null, record_id: record_id || null })
+export const selledItem = (product_no, condition_id, record_id, variant_id) => {
+  ipc.send('selledItem', { product_no, condition_id: condition_id || null, record_id: record_id || null, variant_id: variant_id || null })
 }
 
 //商品情报提交（手動追加）
@@ -502,13 +502,28 @@ export const saveCondition = (data) => ipc.send('condition_save', data)
 export const deleteConditionById = (id) => ipc.send('condition_delete', { id })
 export const saveListing = (data) => ipc.send('listing_save', data)
 
-// ---- 规格 (v0.3.29): 商品ごとの规格種類だけ。数量は持たない
-// （2026-12-20 ユーザ判断: 规格は種類の記録だけでよい） ----
+// ---- 规格 (v0.3.29): 商品ごとの规格種類 + 自動維持の記録数量。
+// 数量は入荷/手動売却の规格選択でだけ増減し、手入力はしない
+// （2026-12-20 ユーザ判断）。扣库存/下架/补货は规格を読まない ----
 export const variantsOf = (product) => (product && Array.isArray(product.variants) ? product.variants : [])
 export const variantNameOf = (product, variantId) => {
   if (!variantId) return ''
   const v = variantsOf(product).find((x) => x.id === variantId)
   return v ? v.name : ''
+}
+export const variantCountOf = (product, variantId, conditionId) =>
+  Math.max(0, Number((((product && product.variant_stock) || {})[variantId] || {})[conditionId]) || 0)
+export const variantTotals = (product) => {
+  const stock = (product && product.variant_stock) || {}
+  return variantsOf(product).map((v) => ({
+    id: v.id,
+    name: v.name,
+    total: Object.values(stock[v.id] || {}).reduce((a, n) => a + Math.max(0, Number(n) || 0), 0),
+  }))
+}
+export const variantColSum = (product, conditionId) => {
+  const stock = (product && product.variant_stock) || {}
+  return variantsOf(product).reduce((a, v) => a + Math.max(0, Number((stock[v.id] || {})[conditionId]) || 0), 0)
 }
 export const saveProductVariants = (product_no, variants, variant_stock) =>
   ipc.send('product_variants_save', { product_no, variants, variant_stock })

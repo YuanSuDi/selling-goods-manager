@@ -1228,13 +1228,35 @@ async function createWindow() {
   })
 
   //商品入库（v0.2.0: 状態別の在庫を絶対値で設定し、合計を sku に同期）
+// 规格記録の単格増減（記録専用）。状態在庫の書き込みが成功した後にだけ
+// 呼ぶこと（拒否経路では规格を動かさない）。読み直した variant_stock の
+// 対象格だけを変える。呼び出し側で try/catch し、記録同期の失敗で
+// 入荷・売却の本流を止めないこと。
+async function adjustVariantCell(product, variantId, conditionId, delta) {
+  if (!variantId || !conditionId || !delta) return
+  const variants = Array.isArray(product.variants) ? product.variants : []
+  if (!variants.some((v) => v.id === variantId)) return
+  const stock = JSON.parse(JSON.stringify(product.variant_stock || {}))
+  if (!stock[variantId]) stock[variantId] = {}
+  stock[variantId][conditionId] = Math.max(0, (Number(stock[variantId][conditionId]) || 0) + delta)
+  await dbUpdate(db, { product_no: product.product_no }, { $set: { variant_stock: stock } })
+}
+
   ipcMain.on('addProductCount', async (e, data) => {
     try {
       const product = await dbFindOne(db, { product_no: data.product_no })
       if (!product) return
       const condId = data.condition_id || defaultConditionId
       if (!condId) return
+      const curBefore = Number((product.condition_stock || {})[condId] || 0)
       await setConditionStock(product, condId, data.sku)
+      // 规格記録は在庫書き込み成功後にだけ同期する（増量分だけ単格加算）。
+      // 规格は記録専用なので、失敗しても入荷処理は止めない。
+      try {
+        await adjustVariantCell(product, data.variant_id, condId, Number(data.sku || 0) - curBefore)
+      } catch (err) {
+        console.warn('[manager] variant record sync skipped:', err && err.message)
+      }
       refreshRenderer()
     } catch (err) {
       console.error('[manager] addProductCount failed', err)
@@ -1271,6 +1293,13 @@ async function createWindow() {
       soldMap[condId] = Number(soldMap[condId] || 0) + 1
       const newSoldNum = Number(product.selled_num || 0) + 1
       await dbUpdate(db, { product_no: product.product_no }, { $set: { condition_sold: soldMap, selled_num: newSoldNum } })
+      // 规格記録は売却が成立した後にだけ 1 減らす（在庫なし拒否では動かさない）。
+      // 规格は記録専用なので、失敗しても記録の販売済み化・下架判定・補充は止めない。
+      try {
+        await adjustVariantCell(product, data.variant_id, condId, -1)
+      } catch (err) {
+        console.warn('[manager] variant record sync skipped:', err && err.message)
+      }
       refreshRenderer()
       // 出品状態と自動下架: 売れたレコードが分かっていれば「販売済み」に
       // し、下架判定は在庫0になったときこそ必要なので補充判定より先に走らせる。
