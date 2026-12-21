@@ -1447,16 +1447,25 @@
     console.log("[FurimaCopy] yahoo fill with: v" + VERSION, data);
     const lines = [];
 
-    // タイトル
+    // タイトル（Yahoo 上限 65 文字。Amazon 等の長いタイトルは切り詰めて注記する）
+    const YAHOO_TITLE_LIMIT = 65;
+    const rawTitle = data.title ? String(data.title) : null;
+    const titleText = rawTitle && rawTitle.length > YAHOO_TITLE_LIMIT
+      ? rawTitle.slice(0, YAHOO_TITLE_LIMIT)
+      : rawTitle;
     const titleOk = FF.fillText(
       ['input[name*="title" i]', 'input[id*="title" i]', 'input[placeholder*="タイトル"]'],
       ["タイトル", "商品名"],
-      data.title
+      titleText
     );
     lines.push({
       label: "タイトル",
       status: titleOk ? "ok" : "fail",
-      note: titleOk ? undefined : data.title ? "入力欄が見つかりませんでした" : "コピー元にタイトルがありません",
+      note: titleOk
+        ? rawTitle && rawTitle.length > YAHOO_TITLE_LIMIT
+          ? "上限" + YAHOO_TITLE_LIMIT + "文字に切り詰めました（元" + rawTitle.length + "文字）"
+          : undefined
+        : data.title ? "入力欄が見つかりませんでした" : "コピー元にタイトルがありません",
     });
 
     // 商品の説明: このフレームで試し、ダメなら子フレーム（エディタ）に依頼する。
@@ -1657,13 +1666,18 @@
       });
     }
 
-    // 画像（単体ファイル入力が複数ある前提で配布される）
+    // 画像（単体ファイル入力が複数ある前提で配布される。Yahoo 上限 10 枚）
     if (data.imageUrls && data.imageUrls.length) {
-      const r = await FF.attachImages(data.imageUrls, { incremental: true });
+      const YAHOO_IMAGE_LIMIT = 10;
+      const imageUrls = data.imageUrls.slice(0, YAHOO_IMAGE_LIMIT);
+      const r = await FF.attachImages(imageUrls, { incremental: true });
       lines.push({
         label: "画像",
         status: r.attached ? "ok" : "fail",
-        note: r.attached + "枚添付" + (r.failed ? " / " + r.failed + "枚失敗" : ""),
+        note: r.attached + "枚添付" + (r.failed ? " / " + r.failed + "枚失敗" : "") +
+          (data.imageUrls.length > YAHOO_IMAGE_LIMIT
+            ? "（上限" + YAHOO_IMAGE_LIMIT + "枚のため先頭" + YAHOO_IMAGE_LIMIT + "枚のみ）"
+            : ""),
       });
     } else {
       lines.push({ label: "画像", status: "fail", note: "コピー元に画像がありません" });
@@ -1826,7 +1840,11 @@
 
     // カテゴリ: 選択済みで候補と一致すれば OK。未選択なら保留データを置き、
     // このページの入力を全部終えたあとで選択ページへ遷移する（最後に処理）。
+    // 自動選択は同プラットフォーム複写と管理タスクだけ（2026-12-21 ユーザー判断）。
+    // 手動のクロスプラットフォーム複写はカテゴリパスが Yahoo の体系と合わず
+    // 選択ページへ跳んでも失敗することが多いため、候補表示だけして手動に任せる。
     let pendingCategoryNav = null;
+    const catAutoPick = data.source === "yahoo" || !!data.managerTask;
     const catSegments = data.categoryText
       ? data.categoryText.split(/[>＞]+/).map((s) => s.trim()).filter(Boolean)
       : [];
@@ -1841,7 +1859,7 @@
     ) {
       lines.push({ label: "カテゴリ", status: "ok", note: catShown });
       try { await chrome.storage.local.remove(CATEGORY_PENDING_KEY); } catch (e) { /* noop */ }
-    } else if (data.categoryText) {
+    } else if (data.categoryText && catAutoPick) {
       lines.push({
         label: "カテゴリ",
         status: "manual",
@@ -1849,7 +1867,11 @@
       });
       pendingCategoryNav = { segments: catSegments };
     } else {
-      lines.push({ label: "カテゴリ", status: "manual", note: "手動で選択してください" });
+      lines.push({
+        label: "カテゴリ",
+        status: "manual",
+        note: "手動" + (data.categoryText ? "で選択してください（候補： " + data.categoryText + "）" : "で選択してください"),
+      });
     }
 
     // ブランド・シリーズ: カテゴリ起因の Yahoo 自動入力が残っていたら

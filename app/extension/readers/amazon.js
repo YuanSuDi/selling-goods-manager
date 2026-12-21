@@ -1,7 +1,8 @@
 // readers/amazon.js
 // Amazon.co.jp の商品ページからタイトル・説明・画像を読み取り、
-// メルカリ出品用にコピーする（2026-12-10 ユーザー要望）。
-// 価格・カテゴリ・状態・配送は対象外（出品フォームで手動選択）。
+// メルカリ / Yahoo!オークション出品用にコピーする（2026-12-10 ユーザー要望、
+// Yahoo 宛は 2026-12-21 追加）。価格・カテゴリ・状態・配送は対象外
+// （出品フォームで手動選択。カテゴリ自動選択はユーザー判断で付けない）。
 // 画像は #altImages のサムネイル URL のサイズ指定サフィックスを
 // ._AC_SL1500_ に差し替えて大きい画像を狙う。m.media-amazon.com は
 // Access-Control-Allow-Origin: * を返すため、ページ文脈の fetch で
@@ -12,8 +13,10 @@
   if (!FC) return;
 
   const TITLE_LIMIT = 40; // メルカリのタイトル上限
+  const TITLE_LIMIT_YAHOO = 65; // Yahoo!オークションのタイトル上限
   const DESC_LIMIT = 1000; // メルカリの説明文上限（切り詰め自体は filler が行う）
-  const IMAGE_LIMIT = 20; // メルカリの画像上限
+  const IMAGE_LIMIT = 20; // メルカリの画像上限（Yahoo は 10 枚、filler が絞る）
+  const IMAGE_LIMIT_YAHOO = 10;
 
   function onProductPage() {
     return (
@@ -128,16 +131,22 @@
       console.warn("[FurimaCopy] captureImages failed", e);
     }
     const warns = [];
-    if (title && title.length > TITLE_LIMIT) {
-      warns.push("タイトル" + title.length + "文字（上限" + TITLE_LIMIT + "文字）");
+    if (title && title.length > TITLE_LIMIT_YAHOO) {
+      warns.push(
+        "タイトル" + title.length + "文字（メルカリ" + TITLE_LIMIT + "・Yahoo" + TITLE_LIMIT_YAHOO + "文字で切り詰められます）"
+      );
+    } else if (title && title.length > TITLE_LIMIT) {
+      warns.push("タイトル" + title.length + "文字（メルカリ上限" + TITLE_LIMIT + "文字で切り詰められます）");
     }
     if (description && description.length > DESC_LIMIT) {
       warns.push(
-        "説明文" + description.length + "文字（" + DESC_LIMIT + "文字で切り詰められます）"
+        "説明文" + description.length + "文字（メルカリは" + DESC_LIMIT + "文字で切り詰められます）"
       );
     }
     if (allImages.length > IMAGE_LIMIT) {
       warns.push("画像は先頭" + IMAGE_LIMIT + "枚まで");
+    } else if (allImages.length > IMAGE_LIMIT_YAHOO) {
+      warns.push("画像" + allImages.length + "枚（Yahooは先頭" + IMAGE_LIMIT_YAHOO + "枚まで）");
     }
     FC.ui.showToast(
       "コピーしました：" +
@@ -147,5 +156,5 @@
     );
   }
 
-  FC.ui.mountButton(handleCopy, onProductPage, ["mercari"]);
+  FC.ui.mountButton(handleCopy, onProductPage, ["mercari", "yahoo"]);
 })();
